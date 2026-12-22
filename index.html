@@ -1,0 +1,166 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Scan Log</title>
+<style>
+:root{--bg:#eef1f4;--card:#fff;--ink:#17212b;--mut:#5d6b78;--line:#cfd7de;--acc:#0b5fa5;--on:#fff;color-scheme:light}
+@media(prefers-color-scheme:dark){:root{--bg:#10171e;--card:#19232d;--ink:#e6edf3;--mut:#93a3b1;--line:#31404d;--acc:#5fb0f0;--on:#08131d;color-scheme:dark}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px system-ui,sans-serif}
+main{max-width:720px;margin:auto;padding:16px}
+h1{font-size:24px;margin:0}
+p{margin:6px 0;color:var(--mut)}
+input,button{font:inherit;border-radius:8px;border:1px solid var(--line);padding:10px 12px;background:var(--card);color:var(--ink)}
+input{width:100%;min-width:0}
+button{cursor:pointer;font-weight:700}
+.p{background:var(--acc);border-color:var(--acc);color:var(--on)}
+.row{display:flex;gap:8px;margin:10px 0;flex-wrap:wrap}
+.row>*{flex:1}
+#cam:not(:empty){border-radius:8px;overflow:hidden;margin:10px 0}
+.tw{overflow-x:auto;background:var(--card);border:1px solid var(--line);border-radius:8px}
+table{width:100%;border-collapse:collapse;font-size:14px}
+th,td{padding:8px;text-align:left;border-bottom:1px solid var(--line)}
+td.c{font-weight:700;word-break:break-all}
+td button{padding:2px 10px}
+</style>
+</head>
+<body>
+<main>
+<h1>Scan Log</h1>
+<p id="st">Connecting…</p>
+<input id="batch" placeholder="PO or carton number (optional)">
+<div class="row">
+<button class="p" id="start">Open camera</button>
+<button id="photo">Photograph barcode</button>
+</div>
+<input type="file" id="file" accept="image/*" capture="environment" hidden>
+<div id="cam"></div>
+<div class="row">
+<input id="manual" placeholder="Type a code or use a scanner, then Enter" style="flex:3">
+<button id="add">Add</button>
+</div>
+<div class="row">
+<button class="p" id="xl">Download Excel</button>
+<button id="clear">Clear all</button>
+</div>
+<p id="sum"></p>
+<div class="tw"><table><thead><tr><th>Code</th><th>PO / Carton</th><th>Time</th><th></th></tr></thead><tbody id="rows"></tbody></table></div>
+</main>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/html5-qrcode/2.3.8/html5-qrcode.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<script>
+/* ====== SYNC SETTINGS: paste your Supabase values here ====== */
+const SUPABASE_URL = 'https://owaaedxxdhqwoqdkwwmj.supabase.co';   // https://xxxx.supabase.co
+const SUPABASE_KEY = 'sb_publishable_YiqqFAYaSn1hlXHBmkffdg_7K-5O8aH';   // anon / publishable key (never the secret key)
+/* ============================================================ */
+
+const $=id=>document.getElementById(id);
+const online=!!(SUPABASE_URL&&SUPABASE_KEY);
+let scans=[],scanner=null,live=false,last='',lastT=0,busy=false;
+const say=t=>$('st').textContent=t;
+const fmt=t=>new Date(t).toLocaleString('en-GB');
+
+async function api(query,opt={}){
+  const r=await fetch(SUPABASE_URL+'/rest/v1/scans'+query,{...opt,headers:{apikey:SUPABASE_KEY,'Content-Type':'application/json'}});
+  if(!r.ok)throw new Error(r.status);
+  return opt.method?null:r.json();
+}
+const local=()=>{try{return JSON.parse(localStorage.getItem('scans'))||[]}catch(e){return[]}};
+const keep=a=>localStorage.setItem('scans',JSON.stringify(a));
+
+async function load(){
+  if(busy)return;busy=true;
+  try{
+    if(online){
+      let all=[],page;
+      do{page=await api('?select=*&order=id.desc&limit=1000&offset='+all.length);all=all.concat(page)}while(page.length===1000);
+      scans=all;say('Connected. Ready to scan.');
+    }else{scans=local();say('Offline mode: scans stay on this device only.')}
+    draw();
+  }catch(e){say('Connection failed. Check the settings and internet.')}
+  busy=false;
+}
+
+async function save(code){
+  code=String(code).trim();
+  if(!code)return;
+  const row={code,batch:$('batch').value.trim()};
+  try{
+    if(online)await api('',{method:'POST',body:JSON.stringify(row)});
+    else keep([{id:Date.now()+Math.random(),...row,created_at:new Date().toISOString()},...local()]);
+    navigator.vibrate&&navigator.vibrate(80);
+    await load();say('Saved: '+code);
+  }catch(e){say('NOT saved: '+code+'. Scan it again.')}
+}
+
+async function remove(id){
+  try{
+    if(online)await api(id===null?'?id=gt.0':'?id=eq.'+id,{method:'DELETE'});
+    else keep(id===null?[]:local().filter(s=>s.id!==id));
+    await load();
+  }catch(e){say('Delete failed.')}
+}
+
+function draw(){
+  const body=$('rows');body.textContent='';
+  for(const s of scans.slice(0,200)){
+    const tr=body.insertRow();
+    const c=tr.insertCell();c.className='c';c.textContent=s.code;
+    tr.insertCell().textContent=s.batch||'';
+    tr.insertCell().textContent=fmt(s.created_at);
+    const b=document.createElement('button');b.textContent='×';b.title='Delete';
+    b.onclick=()=>remove(s.id);
+    tr.insertCell().append(b);
+  }
+  $('sum').textContent=scans.length+' scans, '+new Set(scans.map(s=>s.code)).size+' unique codes';
+}
+
+async function stop(){
+  if(scanner&&live){await scanner.stop();scanner.clear();live=false}
+  $('start').textContent='Open camera';
+}
+$('start').onclick=async()=>{
+  if(live)return stop();
+  try{
+    scanner=scanner||new Html5Qrcode('cam');
+    await scanner.start({facingMode:'environment'},{fps:10},code=>{
+      // same code is ignored until it leaves the camera for 1.5s
+      const now=Date.now(),same=code===last&&now-lastT<1500;
+      last=code;lastT=now;
+      if(!same)save(code);
+    },()=>{});
+    live=true;$('start').textContent='Close camera';
+  }catch(e){say('Camera unavailable. Open the page over https and allow the camera.')}
+};
+$('photo').onclick=()=>$('file').click();
+$('file').onchange=async e=>{
+  const f=e.target.files[0];if(!f)return;
+  await stop();
+  try{const r=new Html5Qrcode('cam');await save(await r.scanFile(f,false));r.clear()}
+  catch(err){say('Could not read the barcode. Move closer and retake.')}
+  e.target.value='';
+};
+const typed=()=>{save($('manual').value);$('manual').value='';$('manual').focus()};
+$('add').onclick=typed;
+$('manual').onkeydown=e=>{if(e.key==='Enter')typed()};
+
+$('xl').onclick=async()=>{
+  await load();
+  if(!scans.length)return say('No scans yet.');
+  const all=[...scans].reverse(),count={};
+  for(const s of all){const k=JSON.stringify([s.batch||'',s.code]);count[k]=(count[k]||0)+1}
+  const wb=XLSX.utils.book_new();
+  const add=(name,rows,w)=>{const ws=XLSX.utils.aoa_to_sheet(rows);ws['!cols']=w.map(wch=>({wch}));XLSX.utils.book_append_sheet(wb,ws,name)};
+  add('Scans',[['#','Code','PO / Carton','Time'],...all.map((s,i)=>[i+1,s.code,s.batch||'',fmt(s.created_at)])],[6,30,20,22]);
+  add('Summary',[['PO / Carton','Code','Qty'],...Object.entries(count).map(([k,n])=>[...JSON.parse(k),n])],[20,30,8]);
+  XLSX.writeFile(wb,'scans-'+new Date().toISOString().slice(0,10)+'.xlsx');
+};
+$('clear').onclick=()=>{if(confirm('Delete ALL scans?'))remove(null)};
+
+load();
+if(online)setInterval(load,3000);
+</script>
+</body>
+</html>
